@@ -1,0 +1,148 @@
+
+- E1 (SP): Usa sp_reservar_clase para intentar reservar la clase 1 para el cliente 3.
+--     Muestra el valor de p_cupos_restantes. Luego intenta reservar de nuevo y observa el error por duplicado.
+
+
+DELIMITER //
+
+CREATE PROCEDURE sp_reservar_clase (
+    IN p_id_cliente INT,
+    IN p_id_clase INT,
+    OUT p_cupos_restantes INT
+)
+BEGIN
+    DECLARE v_cupo_total INT;
+    DECLARE v_reservas_actuales INT;
+
+    INSERT INTO Reservas (id_cliente, id_clase, estado)
+    VALUES (p_id_cliente, p_id_clase, 'RESERVADA');
+    
+    SET p_cupos_restantes = p_cupos_restantes - 1;
+END //
+
+DELIMITER ;
+
+CALL sp_reservar_clase(3, 1, @cupos);
+SELECT @cupos AS p_cupos_restantes;
+CALL sp_reservar_clase(3, 1, @cupos);
+
+
+
+
+-- E2 (SP): Marca una reserva existente como CANCELADA con sp_cancelar_reserva y
+--     verifica el cambio consultando la vista vw_clases_con_aforo antes y después.
+
+DELIMITER //
+
+CREATE PROCEDURE sp_cancelar_reserva (
+    IN p_id_cliente INT,
+    IN p_id_clase INT
+)
+BEGIN
+    UPDATE Reservas
+    SET estado = 'CANCELADA'
+    WHERE id_cliente = p_id_cliente AND id_clase = p_id_clase;
+END //
+
+DELIMITER ;
+
+CREATE OR REPLACE VIEW vw_clases_con_aforo AS
+SELECT
+    c.id_clase,
+    c.nombre AS nombre_clase,
+    s.nombre AS sede,
+    i.nombre AS instructor,
+    c.cupo,
+    COUNT(r.id_reserva) AS reservas_activas,
+    (c.cupo - COUNT(r.id_reserva)) AS cupos_disponibles
+FROM Clases c
+JOIN Sedes s ON c.id_sede = s.id_sede
+JOIN Instructores i ON c.id_instructor = i.id_instructor
+LEFT JOIN Reservas r ON c.id_clase = r.id_clase AND r.estado = 'RESERVADA'
+GROUP BY c.id_clase, c.nombre, s.nombre, i.nombre, c.cupo;
+
+SELECT * FROM vw_clases_con_aforo;
+CALL sp_cancelar_reserva(1, 1);
+SELECT * FROM vw_clases_con_aforo;
+
+-- E3 (SP): Calcula el porcentaje de asistencia del instructor 1 usando sp_porcentaje_asistencia_instructor.
+--     Registra algunas reservas como ASISTIDA y vuelve a calcular para comparar.
+
+DELIMITER //
+
+CREATE PROCEDURE sp_porcentaje_asistencia_instructor (
+    IN p_id_instructor INT,
+    OUT p_porcentaje DECIMAL(5,2)
+)
+BEGIN
+    DECLARE total_reservas INT;
+    DECLARE asistencias INT;
+
+    SELECT COUNT(*) INTO total_reservas
+    FROM Reservas r
+    JOIN Clases c ON r.id_clase = c.id_clase
+    WHERE c.id_instructor = p_id_instructor;
+
+    SELECT COUNT(*) INTO asistencias
+    FROM Reservas r
+    JOIN Clases c ON r.id_clase = c.id_clase
+    WHERE c.id_instructor = p_id_instructor AND r.estado = 'ASISTIDA';
+
+    IF total_reservas = 0 THEN
+        SET p_porcentaje = 0;
+    ELSE
+        SET p_porcentaje = (asistencias / total_reservas) * 100;
+    END IF;
+END //
+
+DELIMITER ;
+
+SET @porcentaje := CAST(0 AS DECIMAL(5,2));
+CALL sp_porcentaje_asistencia_instructor(1, @porcentaje);
+SELECT @porcentaje AS porcentaje_asistencia_inicial;
+UPDATE Reservas SET estado = 'ASISTIDA' WHERE id_cliente = 3 AND id_clase = 1;
+CALL sp_porcentaje_asistencia_instructor(1, @porcentaje);
+SELECT @porcentaje AS porcentaje_asistencia_actualizado;
+
+
+
+
+-- E4 (VIEW): Consulta vw_clases_con_aforo para listar las clases con sus cupos disponibles
+--     ordenadas por menor cupo disponible primero.
+
+CREATE VIEW vw_clases_con_aforo AS
+SELECT
+    c.id_clase,
+    c.nombre AS clase,
+    s.nombre AS sede,
+    c.cupo,
+    (c.cupo - COUNT(r.id_reserva)) AS cupos_disponibles
+FROM Clases c
+LEFT JOIN Reservas r ON c.id_clase = r.id_clase AND r.estado = 'RESERVADA'
+JOIN Sedes s ON c.id_sede = s.id_sede
+GROUP BY c.id_clase
+ORDER BY cupos_disponibles ASC;
+
+SELECT * FROM vw_clases_con_aforo;
+
+
+
+-- E5 (VIEW): Consulta vw_resumen_reservas_cliente para identificar qué clientes PREMIUM
+--     presentan mayor número de cancelaciones.
+
+
+CREATE VIEW vw_resumen_reservas_cliente AS
+SELECT
+    cl.id_cliente,
+    cl.nombre,
+    cl.membresia,
+    COUNT(r.id_reserva) AS total_reservas,
+    SUM(CASE WHEN r.estado = 'CANCELADA' THEN 1 ELSE 0 END) AS canceladas
+FROM Clientes cl
+LEFT JOIN Reservas r ON cl.id_cliente = r.id_cliente
+GROUP BY cl.id_cliente
+HAVING cl.membresia = 'PREMIUM'
+ORDER BY canceladas DESC;
+
+
+SELECT * FROM vw_resumen_reservas_cliente;
